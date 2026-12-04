@@ -14,3 +14,5 @@ Todo se guarda en tu navegador (localStorage). Usa **Exportar copia** para no pe
 2. Sube `index.html` y este `README.md`.
 3. Ve a **Settings → Pages → Source: Deploy from a branch → main / (root)** y guarda.
 4. En un minuto tendrás la web en `https://TU-USUARIO.github.io/cinelog/`.
+
+test
