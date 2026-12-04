@@ -65,10 +65,30 @@
   .msg{padding:10px 14px;border-radius:10px;background:var(--panel2);margin-top:10px;display:none}
   .msg.err{color:var(--bad)}
   .hidden{display:none!important}
+  nav.top{position:sticky;top:0;z-index:20;background:#0f1115ee;backdrop-filter:blur(6px);border-bottom:1px solid #222631}
+  nav.top div{max-width:1150px;margin:auto;padding:10px 20px;display:flex;gap:16px;overflow-x:auto;white-space:nowrap;font-size:.9rem}
+  nav.top a{color:var(--mut);text-decoration:none}
+  nav.top a:hover{color:var(--acc)}
+  .rec img,.rec .noimg{cursor:pointer}
+  .rec .acts button.on{border-color:var(--acc);color:var(--acc)}
+  .modal{position:fixed;inset:0;background:#000b;z-index:50;display:none;align-items:center;justify-content:center;padding:16px}
+  .modal.show{display:flex}
+  .mbox{background:var(--panel);border-radius:var(--r);max-width:820px;width:100%;max-height:92vh;overflow:auto;position:relative}
+  .mbox .hero{width:100%;aspect-ratio:16/7;object-fit:cover;display:block;background:#222}
+  .mbox .body{padding:20px}
+  .mbox iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:10px;margin-top:12px}
+  .mclose{position:absolute;top:10px;right:10px;border-radius:50%;width:36px;height:36px;padding:0;background:#000a}
+  .likebtn{padding:3px 8px;font-size:.8rem}
+  .likebtn.on{border-color:var(--acc);color:var(--acc)}
+  section{scroll-margin-top:60px}
   footer{text-align:center;color:var(--mut);font-size:.8rem;padding:20px}
 </style>
 </head>
 <body>
+<nav class="top"><div>
+  <a href="#sec-import">📂 Importar</a><a href="#statsCard">📊 Estadísticas</a><a href="#recCard">🍿 Recomendaciones</a>
+  <a href="#wlCard">📌 Mi lista</a><a href="#askCard">🤖 Preguntar</a><a href="#listCard">📜 Historial</a>
+</div></nav>
 <header>
   <h1>🎬 Cine<span>Log</span></h1>
   <p class="mut">Sube tu historial de Netflix, mira tus estadísticas y recibe recomendaciones. Todo se guarda en tu navegador; nada sale de tu ordenador salvo las búsquedas a TMDB.</p>
@@ -76,7 +96,7 @@
 
 <main>
   <!-- 1. IMPORTAR -->
-  <section class="card">
+  <section class="card" id="sec-import">
     <h2>1 · Importar historial</h2>
     <ol class="small">
       <li>Entra en <a href="https://www.netflix.com/viewingactivity" target="_blank" rel="noopener">netflix.com/viewingactivity</a> con tu perfil.</li>
@@ -87,6 +107,7 @@
       <label class="btn pri" style="background:var(--acc);color:#1a1300;font-weight:700">📂 Subir CSV<input type="file" id="file" accept=".csv,text/csv"></label>
       <button id="exportBtn">💾 Exportar copia</button>
       <label class="btn">📥 Importar copia<input type="file" id="importJson" accept=".json"></label>
+      <button id="restoreBtn">♻️ Recuperar descartados</button>
       <button id="clearBtn">🗑️ Borrar datos</button>
     </div>
     <div id="importMsg" class="msg"></div>
@@ -129,11 +150,24 @@
       </div>
     </div>
     <div class="cats" id="cats"></div>
+    <div class="row" style="margin-bottom:14px">
+      <input type="text" id="recQ" placeholder="Buscar en recomendaciones..." style="max-width:300px">
+      <select id="sortSel">
+        <option value="note">Ordenar: para ti</option><option value="vote">Mejor valoradas</option>
+        <option value="year">Más recientes</option><option value="pop">Más populares</option>
+      </select>
+    </div>
     <div class="pick" id="pick"></div>
     <div class="recs" id="recs"></div>
     <h2 style="margin:26px 0 6px">🆕 Novedades en Netflix España</h2>
     <p class="small mut" style="margin:0 0 14px">Estrenos de los últimos meses, ordenados según tus gustos.</p>
     <div class="recs" id="news"></div>
+  </section>
+
+  <section class="card hidden" id="wlCard">
+    <h2>📌 Mi lista</h2>
+    <p class="small mut" style="margin-top:-6px">Lo que has guardado para ver más tarde.</p>
+    <div class="recs" id="wl"></div>
   </section>
 
   <section class="card hidden" id="askCard">
@@ -156,10 +190,11 @@
       <h2 style="margin:0">📜 Todo lo que has visto</h2>
       <div class="row"><select id="listCat"></select><input type="text" id="search" placeholder="Buscar..." style="max-width:260px;min-width:160px"></div>
     </div>
-    <table><thead><tr><th>Título</th><th>Tipo</th><th>Vistas</th><th>Última vez</th></tr></thead><tbody id="list"></tbody></table>
+    <table><thead><tr><th>Título</th><th>Tipo</th><th>Vistas</th><th>Última vez</th><th>¿Te gustó?</th></tr></thead><tbody id="list"></tbody></table>
     <p class="small mut" id="listMore"></p>
   </section>
 </main>
+<div class="modal" id="modal"><div class="mbox" id="mbox"></div></div>
 <footer>Datos de películas y series de <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDB</a>. Este proyecto no está afiliado a Netflix ni a TMDB.</footer>
 
 <script>
@@ -175,7 +210,8 @@ const S = {
   genres: LS.get('cl_genres', {}),  // id -> nombre
   hidden: LS.get('cl_hidden', []),  // "tipo:id" descartados / ya vistos
   key:    LS.get('cl_key', ''),
-  filter: 'all', cat: '', ranked: [], news: [], onlyNf: false,
+  filter: 'all', cat: '', ranked: [], news: [], sort: 'note',
+  likes: LS.get('cl_likes', {}), wl: LS.get('cl_list', []),
   prov: LS.get('cl_prov', {}), gw: {}, gmax: 1, topG: []
 };
 const $ = id => document.getElementById(id);
@@ -270,9 +306,22 @@ function renderStats(){
   const eps = series.reduce((a, e) => a + e.count, 0);
   const days = new Set(S.views.map(v => v.d)).size;
   const dates = S.views.map(v => v.d).filter(Boolean).sort();
+  // Horas aproximadas, racha de días seguidos y mayor maratón
+  const movieViews = movies.reduce((a, e) => a + e.count, 0);
+  const hours = Math.round(eps * 0.75 + movieViews * 1.8);
+  const ud = [...new Set(dates)];
+  let streak = ud.length ? 1 : 0, cur = 1;
+  for (let i = 1; i < ud.length; i++){
+    cur = (new Date(ud[i]) - new Date(ud[i - 1])) / 864e5 === 1 ? cur + 1 : 1;
+    streak = Math.max(streak, cur);
+  }
+  const perDay = {}; S.views.forEach(v => { if (v.d) perDay[v.d] = (perDay[v.d] || 0) + 1; });
+  const [mDay, mN] = Object.entries(perDay).sort((a, b) => b[1] - a[1])[0] || ['', 0];
   $('kpis').innerHTML = [
     ['Reproducciones', S.views.length], ['Películas', movies.length], ['Series', series.length],
-    ['Episodios', eps], ['Días con actividad', days], ['Desde', dates[0] ? dates[0].split('-').reverse().join('/') : '—']
+    ['Episodios', eps], ['Horas aprox.', hours + ' h'], ['Racha máx.', streak + ' días'],
+    ['Mayor maratón', mN ? `${mN} el ${mDay.split('-').reverse().join('/')}` : '—'],
+    ['Días con actividad', days], ['Desde', dates[0] ? dates[0].split('-').reverse().join('/') : '—']
   ].map(([l, v]) => `<div class="kpi"><span class="small mut">${l}</span><b>${v}</b></div>`).join('');
 
   // Meses
@@ -301,7 +350,9 @@ function renderGenres(ag){
     const w = e.type === 'tv' ? 1 + Math.log2(e.count) : 1.5;
     (m.genres || []).forEach(id => g[id] = (g[id] || 0) + w);
   }
-  const arr = Object.entries(g).filter(([id]) => S.genres[id]).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  // Tus 👍 y 👎 pesan en tu perfil de gustos
+  for (const l of Object.values(S.likes)) (l.genres || []).forEach(id => g[id] = (g[id] || 0) + (l.v > 0 ? 3 : -2));
+  const arr = Object.entries(g).filter(([id, n]) => S.genres[id] && n > 0).sort((a, b) => b[1] - a[1]).slice(0, 8);
   if (!arr.length) return;
   hbars($('genres'), arr.map(([id, n]) => [S.genres[id], Math.round(n)]), arr[0][1]);
   return g;
@@ -312,7 +363,9 @@ function renderList(ag){
   const cat = $('listCat').value;
   const items = (ag || aggregate()).filter(e => (!q || e.name.toLowerCase().includes(q)) && (!cat || inCat(S.match[e.key], cat))).sort((a, b) => b.last.localeCompare(a.last));
   $('list').innerHTML = items.slice(0, 200).map(e =>
-    `<tr><td>${esc(e.name)}</td><td>${e.type === 'tv' ? '📺 Serie' : '🎬 Película'}</td><td>${e.count}</td><td>${e.last ? e.last.split('-').reverse().join('/') : '—'}</td></tr>`).join('');
+    { const m = S.match[e.key], k = m ? keyOf(m) : '', v = S.likes[k]?.v;
+    return `<tr><td>${esc(e.name)}</td><td>${e.type === 'tv' ? '📺 Serie' : '🎬 Película'}</td><td>${e.count}</td><td>${e.last ? e.last.split('-').reverse().join('/') : '—'}</td>
+    <td>${m ? `<button class="likebtn ${v > 0 ? 'on' : ''}" data-act="like" data-k="${k}">👍</button> <button class="likebtn ${v < 0 ? 'on' : ''}" data-act="dislike" data-k="${k}">👎</button>` : ''}</td></tr>`; }).join('');
   $('listMore').textContent = items.length > 200 ? `Mostrando 200 de ${items.length}. Usa el buscador.` : `${items.length} títulos`;
   if (cat && !Object.keys(S.match).length) $('listMore').textContent = 'Pulsa “Analizar y recomendar” para poder filtrar por categoría.';
 }
@@ -355,6 +408,8 @@ function progress(p, label){
 async function analyze(){
   if (!S.views.length) return msg($('anMsg'), 'Primero sube tu CSV de Netflix.', true);
   if (!S.key) return msg($('anMsg'), 'Pega tu clave de TMDB y pulsa Guardar.', true);
+  if (S.busy){ reAnalyzeSoon(); return; }
+  S.busy = true;
   $('analyzeBtn').disabled = true;
   try {
     if (!Object.keys(S.genres).length){
@@ -382,8 +437,15 @@ async function analyze(){
     const seeds = ag.filter(e => S.match[e.key]).map(e => {
       const months = e.last ? (now - new Date(e.last)) / 2.6e9 : 24;
       const w = (e.type === 'tv' ? 1 + Math.log2(e.count) : 1.6) / (1 + months / 8);
-      return { e, m: S.match[e.key], w };
-    }).sort((a, b) => b.w - a.w).slice(0, 25);
+      const lk = S.likes[keyOf(S.match[e.key])]?.v;
+      return { e, m: S.match[e.key], w: lk > 0 ? w * 2.5 + 1 : lk < 0 ? 0 : w };
+    }).filter(s => s.w > 0);
+    // Lo que marcaste con 👍 aunque no esté en tu historial también sirve de semilla
+    const inSeeds = new Set(seeds.map(s => keyOf(s.m)));
+    for (const [k, l] of Object.entries(S.likes)){
+      if (l.v > 0 && !inSeeds.has(k)){ const [type, id] = k.split(':'); seeds.push({ e: { name: l.title }, m: { type, id: +id }, w: 2 }); }
+    }
+    seeds.sort((a, b) => b.w - a.w).splice(30);
 
     const need = seeds.filter(s => !S.recs[s.m.type + ':' + s.m.id]);
     await pool(need, 4, async s => {
@@ -437,15 +499,18 @@ async function analyze(){
   } catch(e){
     $('prog').style.display = 'none';
     msg($('anMsg'), e.message || 'Error conectando con TMDB.', true);
-  } finally { $('analyzeBtn').disabled = false; }
+  } finally { $('analyzeBtn').disabled = false; S.busy = false; }
 }
 
 /* ===== Categorías ===== */
 // Agrupa los géneros de películas y series de TMDB en categorías sencillas
 const CATS = {
   'Anime': r => r.lang === 'ja' && r.genres.includes(16),
+  'K-dramas': r => r.lang === 'ko' && r.type === 'tv',
+  'Españolas': r => r.lang === 'es',
   'Animación': [16],
   'Policíacas': [80],
+  'True crime': r => r.genres.includes(99) && r.genres.includes(80),
   'Acción y aventura': [28, 12, 10759],
   'Comedia': [35],
   'Drama': [18],
@@ -549,6 +614,7 @@ async function loadCatalog(watched, hidden){
 /* ===== Mini asistente (reglas locales, sin IA externa) ===== */
 const norm = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const ASK_CATS = [
+  [/true crime/, 'True crime'], [/corean|k.?drama|dorama/, 'K-dramas'], [/espanol/, 'Españolas'],
   [/anime/, 'Anime'], [/animacion|dibujos/, 'Animación'], [/polici|crimen|detective|mafia|asesin/, 'Policíacas'],
   [/accion|aventura/, 'Acción y aventura'], [/comedia|reir|risa|gracios/, 'Comedia'], [/drama/, 'Drama'],
   [/terror|miedo|horror|susto/, 'Terror'], [/suspense|misterio|thriller|intriga/, 'Suspense y misterio'],
@@ -591,7 +657,12 @@ function ask(text){
 
 /* ===== Recomendaciones ===== */
 const passes = r => (S.filter === 'all' || r.type === S.filter) && inCat(r, S.cat);
-function filtered(){ return S.ranked.filter(passes); }
+function filtered(){
+  const q = norm($('recQ').value.trim());
+  const list = S.ranked.filter(r => passes(r) && (!q || norm(r.title).includes(q)));
+  const by = { vote: r => r.votes > 100 ? r.vote : 0, year: r => +r.year || 0, pop: r => r.votes, note: r => r.note };
+  return S.sort === 'note' ? list : list.sort((a, b) => by[S.sort](b) - by[S.sort](a));
+}
 function noteColor(n){ return n >= 8 ? '#4ade80' : n >= 6.5 ? 'var(--acc)' : n >= 5 ? '#fb923c' : 'var(--bad)'; }
 function reason(r){
   const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0];
@@ -604,14 +675,24 @@ function badge(r, big){
   if (r.note == null) return '';
   return `<span title="Nota de recomendación para ti" style="display:inline-block;font-weight:800;border-radius:8px;padding:${big ? '4px 10px' : '2px 7px'};font-size:${big ? '1.1rem' : '.8rem'};background:#0008;color:${noteColor(r.note)};border:1px solid ${noteColor(r.note)}">${r.note.toFixed(1)}/10</span>`;
 }
+const inWL = k => S.wl.some(x => keyOf(x) === k);
+function acts(r){
+  const k = keyOf(r), v = S.likes[k]?.v;
+  return `<div class="acts">
+    <button data-act="wl" data-k="${k}" class="${inWL(k) ? 'on' : ''}" title="Mi lista">${inWL(k) ? '✔' : '➕'}</button>
+    <button data-act="like" data-k="${k}" class="${v > 0 ? 'on' : ''}" title="Me gusta">👍</button>
+    <button data-act="dislike" data-k="${k}" class="${v < 0 ? 'on' : ''}" title="No me interesa">👎</button>
+    <button data-act="seen" data-k="${k}" title="Ya la vi">👁</button></div>`;
+}
+const nfLink = r => 'https://www.netflix.com/search?q=' + encodeURIComponent(r.title);
 function card(r){
   return `<div class="rec">
-    <div style="position:relative">${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="">` : '<div class="noimg"></div>'}<div style="position:absolute;top:8px;right:8px">${badge(r)}</div></div>
+    <div style="position:relative">${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="" data-open="${keyOf(r)}">` : `<div class="noimg" data-open="${keyOf(r)}"></div>`}<div style="position:absolute;top:8px;right:8px">${badge(r)}</div></div>
     <div class="info">
-      <a class="tt" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(r.title)}</a>
+      <a class="tt" href="#" data-open="${keyOf(r)}" style="color:inherit;text-decoration:none">${esc(r.title)}</a>
       <div><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span> <span class="tag">${r.year || '—'}</span> <span class="tag">★ ${r.vote.toFixed(1)}</span></div>
       <div class="why">💡 ${esc(reason(r))}</div>
-      <div class="acts"><button data-h="${r.type}:${r.id}">✔ Ya la vi</button><button data-h="${r.type}:${r.id}">✖ Paso</button></div>
+      ${acts(r)}
     </div></div>`;
 }
 function renderRecs(){
@@ -636,10 +717,90 @@ function pickOne(){
     <div class="row" style="gap:6px;margin-bottom:10px"><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span><span class="tag">★ ${r.vote.toFixed(1)}</span>${r.genres.map(g => S.genres[g] ? `<span class="tag">${esc(S.genres[g])}</span>` : '').join('')}</div>
     <p>${esc(r.overview || 'Sin sinopsis en español.')}</p>
     <p class="why">💡 ${esc(reason(r))}</p>
-    <div class="row"><button class="pri" id="again">🎲 Otra</button><a class="btn" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener">Ver ficha</a></div></div>`;
+    <div class="row"><button class="pri" id="again">🎲 Otra</button><a class="btn" href="${nfLink(r)}" target="_blank" rel="noopener">▶ Ver en Netflix</a><button data-open="${keyOf(r)}">🎞 Tráiler y ficha</button></div></div>`;
   p.classList.add('show');
   $('again').onclick = pickOne;
 }
+
+/* ===== Mi lista ===== */
+function renderWL(){
+  $('wlCard').classList.toggle('hidden', !S.wl.length);
+  $('wl').innerHTML = S.wl.map(card).join('');
+}
+function findItem(k){
+  return S.ranked.find(r => keyOf(r) === k) || S.news.find(r => keyOf(r) === k) || S.wl.find(r => keyOf(r) === k)
+    || Object.values(S.match).find(m => m && keyOf(m) === k) || (S.modal && keyOf(S.modal) === k ? S.modal : null);
+}
+function hideKey(k){
+  if (!S.hidden.includes(k)){ S.hidden.push(k); LS.set('cl_hidden', S.hidden); }
+  S.ranked = S.ranked.filter(r => keyOf(r) !== k);
+  S.news = S.news.filter(r => keyOf(r) !== k);
+}
+let reTimer;
+function reAnalyzeSoon(){ clearTimeout(reTimer); if (S.key && S.views.length) reTimer = setTimeout(analyze, 2500); }
+function doAct(act, k){
+  const it = findItem(k);
+  if (act === 'wl'){
+    S.wl = inWL(k) ? S.wl.filter(x => keyOf(x) !== k) : (it ? [{ ...it }, ...S.wl] : S.wl);
+    LS.set('cl_list', S.wl);
+  } else if (act === 'like' || act === 'dislike'){
+    const v = act === 'like' ? 1 : -1;
+    if (S.likes[k]?.v === v) delete S.likes[k];
+    else S.likes[k] = { v, genres: it?.genres || [], title: it?.title || '' };
+    LS.set('cl_likes', S.likes);
+    if (v < 0 && S.likes[k]) hideKey(k);
+    reAnalyzeSoon();
+  } else if (act === 'seen'){
+    hideKey(k);
+    S.wl = S.wl.filter(x => keyOf(x) !== k); LS.set('cl_list', S.wl);
+  }
+  renderRecs(); renderWL(); renderList();
+  if (S.modal && keyOf(S.modal) === k) openDetail(S.modal, true);
+}
+
+/* ===== Ficha con tráiler ===== */
+const detailCache = {};
+async function openDetail(r, keep){
+  S.modal = r;
+  $('modal').classList.add('show');
+  if (!keep) $('mbox').innerHTML = '<div class="body"><p class="mut">Cargando…</p></div>';
+  const k = keyOf(r);
+  try {
+    const d = detailCache[k] || (detailCache[k] = await tmdb(`/${r.type}/${r.id}`, { append_to_response: 'videos,credits', include_video_language: 'es,en,null' }));
+    const vids = (d.videos?.results || []).filter(v => v.site === 'YouTube');
+    const tr = vids.find(v => v.type === 'Trailer' && v.iso_639_1 === 'es') || vids.find(v => v.type === 'Trailer') || vids[0];
+    const dur = r.type === 'movie'
+      ? (d.runtime ? `${Math.floor(d.runtime / 60)}h ${d.runtime % 60}min` : '')
+      : `${d.number_of_seasons || '?'} temporada${d.number_of_seasons === 1 ? '' : 's'} · ${d.number_of_episodes || '?'} episodios`;
+    const cast = (d.credits?.cast || []).slice(0, 6).map(c => c.name).join(', ');
+    const dir = r.type === 'movie' ? (d.credits?.crew || []).filter(c => c.job === 'Director').map(c => c.name).join(', ') : (d.created_by || []).map(c => c.name).join(', ');
+    $('mbox').innerHTML = `
+      <button class="mclose" id="mclose">✕</button>
+      ${d.backdrop_path ? `<img class="hero" src="https://image.tmdb.org/t/p/w780${d.backdrop_path}" alt="">` : ''}
+      <div class="body">
+        <div class="row" style="justify-content:space-between"><h2 style="margin:0;font-size:1.5rem">${esc(d.title || d.name)} <span class="mut">(${r.year || '—'})</span></h2>${badge(r, true)}</div>
+        <div class="row" style="gap:6px;margin:10px 0">
+          <span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span>${dur ? `<span class="tag">⏱ ${dur}</span>` : ''}<span class="tag">★ ${(d.vote_average || 0).toFixed(1)}</span>
+          ${(d.genres || []).map(g => `<span class="tag">${esc(g.name)}</span>`).join('')}
+        </div>
+        <p>${esc(d.overview || 'Sin sinopsis en español.')}</p>
+        ${r.why || r.likes ? `<p class="why">💡 ${esc(reason(r))}</p>` : ''}
+        ${dir ? `<p class="small"><b>${r.type === 'movie' ? 'Dirección' : 'Creada por'}:</b> ${esc(dir)}</p>` : ''}
+        ${cast ? `<p class="small"><b>Reparto:</b> ${esc(cast)}</p>` : ''}
+        <div class="row" style="margin-top:12px">
+          <a class="btn pri" style="background:var(--acc);color:#1a1300;font-weight:700;text-decoration:none" href="${nfLink(r)}" target="_blank" rel="noopener">▶ Ver en Netflix</a>
+          <a class="btn" style="text-decoration:none" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener">Ficha en TMDB</a>
+        </div>
+        <div style="max-width:260px">${acts(r)}</div>
+        ${tr ? `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(tr.key)}" allowfullscreen loading="lazy" title="Tráiler"></iframe>` : '<p class="small mut">No hay tráiler disponible.</p>'}
+      </div>`;
+    $('mclose').onclick = closeDetail;
+  } catch(e){
+    $('mbox').innerHTML = `<div class="body"><button class="mclose" id="mclose">✕</button><p class="msg err" style="display:block">${esc(e.message)}</p></div>`;
+    $('mclose').onclick = closeDetail;
+  }
+}
+function closeDetail(){ $('modal').classList.remove('show'); $('mbox').innerHTML = ''; S.modal = null; }
 
 /* ===== Eventos ===== */
 $('file').onchange = async e => {
@@ -663,18 +824,25 @@ document.querySelectorAll('.flt').forEach(b => b.onclick = () => {
   renderRecs();
 });
 document.addEventListener('click', e => {
-  const k = e.target.dataset?.h; if (!k) return;
-  S.hidden.push(k); LS.set('cl_hidden', S.hidden);
-  S.ranked = S.ranked.filter(r => keyOf(r) !== k);
-  S.news = S.news.filter(r => keyOf(r) !== k);
-  e.target.closest('.rec')?.remove();
-  renderRecs();
+  const a = e.target.closest('[data-act]');
+  if (a){ doAct(a.dataset.act, a.dataset.k); return; }
+  const o = e.target.closest('[data-open]');
+  if (o){ e.preventDefault(); const it = findItem(o.dataset.open); if (it) openDetail(it); }
 });
+$('modal').onclick = e => { if (e.target === $('modal')) closeDetail(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.modal) closeDetail(); });
+$('recQ').oninput = () => renderRecs();
+$('sortSel').onchange = () => { S.sort = $('sortSel').value; renderRecs(); };
+$('restoreBtn').onclick = () => {
+  const n = S.hidden.length; S.hidden = []; LS.set('cl_hidden', S.hidden);
+  msg($('importMsg'), n ? `♻️ ${n} títulos recuperados.` : 'No había nada descartado.');
+  if (n) reAnalyzeSoon();
+};
 $('askBtn').onclick = () => { const t = $('askIn').value.trim(); if (t) ask(t); };
 $('askIn').onkeydown = e => { if (e.key === 'Enter') $('askBtn').click(); };
 $('askEx').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('askIn').value = b.textContent; ask(b.textContent); };
 $('exportBtn').onclick = () => {
-  const blob = new Blob([JSON.stringify({ views: S.views, hidden: S.hidden }, null, 1)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ views: S.views, hidden: S.hidden, likes: S.likes, list: S.wl }, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'cinelog-copia.json'; a.click();
 };
 $('importJson').onchange = async e => {
@@ -684,15 +852,19 @@ $('importJson').onchange = async e => {
     const seen = new Set(S.views.map(v => v.t + '|' + v.d)); let added = 0;
     (d.views || []).forEach(v => { const k = v.t + '|' + v.d; if (!seen.has(k)){ seen.add(k); S.views.push(v); added++; } });
     S.hidden = [...new Set([...S.hidden, ...(d.hidden || [])])];
-    LS.set('cl_views', S.views); LS.set('cl_hidden', S.hidden);
+    S.likes = { ...(d.likes || {}), ...S.likes };
+    const wk = new Set(S.wl.map(keyOf)); (d.list || []).forEach(x => { if (!wk.has(keyOf(x))) S.wl.push(x); });
+    LS.set('cl_views', S.views); LS.set('cl_hidden', S.hidden); LS.set('cl_likes', S.likes); LS.set('cl_list', S.wl);
+    renderWL();
     msg($('importMsg'), `✅ Copia importada: ${added} reproducciones nuevas.`); renderStats();
   } catch { msg($('importMsg'), 'Ese archivo no es una copia válida.', true); }
   e.target.value = '';
 };
 $('clearBtn').onclick = () => {
   if (!confirm('¿Borrar todo tu historial guardado en este navegador?')) return;
-  ['cl_views','cl_match2','cl_recs2','cl_hidden','cl_match','cl_recs','cl_prov','cl_new','cl_cat'].forEach(k => localStorage.removeItem(k));
-  Object.assign(S, { views: [], match: {}, recs: {}, hidden: [], ranked: [], news: [], prov: {} });
+  ['cl_views','cl_match2','cl_recs2','cl_hidden','cl_match','cl_recs','cl_prov','cl_new','cl_cat','cl_likes','cl_list'].forEach(k => localStorage.removeItem(k));
+  Object.assign(S, { views: [], match: {}, recs: {}, hidden: [], ranked: [], news: [], prov: {}, likes: {}, wl: [] });
+  renderWL();
   $('askCard').classList.add('hidden');
   renderStats(); renderRecs(); msg($('importMsg'), 'Datos borrados.');
 };
@@ -700,6 +872,8 @@ $('clearBtn').onclick = () => {
 $('key').value = S.key;
 renderListCats();
 renderStats();
+renderWL();
+if (S.key && S.views.length) analyze(); // se analiza solo al abrir (usa la caché, es rápido)
 </script>
 </body>
 </html>
