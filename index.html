@@ -125,12 +125,30 @@
         <button data-f="all" class="flt on">Todo</button>
         <button data-f="movie" class="flt">Películas</button>
         <button data-f="tv" class="flt">Series</button>
+        <button id="nfBtn">📺 Solo en Netflix</button>
         <button class="pri" id="pickBtn">🎲 Dime una</button>
       </div>
     </div>
     <div class="cats" id="cats"></div>
     <div class="pick" id="pick"></div>
     <div class="recs" id="recs"></div>
+    <h2 style="margin:26px 0 6px">🆕 Novedades en Netflix España</h2>
+    <p class="small mut" style="margin:0 0 14px">Estrenos de los últimos meses, ordenados según tus gustos.</p>
+    <div class="recs" id="news"></div>
+  </section>
+
+  <section class="card hidden" id="askCard">
+    <h2>🤖 Pregúntale a CineLog</h2>
+    <p class="small mut" style="margin-top:-6px">Escribe lo que te apetece y busca entre tus recomendaciones y las novedades.</p>
+    <div class="row">
+      <input type="text" id="askIn" placeholder="Ej: un anime nuevo que esté en Netflix">
+      <button class="pri" id="askBtn">Preguntar</button>
+    </div>
+    <div class="cats" style="margin-top:10px" id="askEx">
+      <button>Una peli de terror bien valorada</button><button>Serie policíaca nueva</button>
+      <button>Algo parecido a Breaking Bad</button><button>Anime en Netflix</button><button>Comedia para ver hoy</button>
+    </div>
+    <div id="askOut"></div>
   </section>
 
   <!-- 5. LISTA -->
@@ -158,7 +176,8 @@ const S = {
   genres: LS.get('cl_genres', {}),  // id -> nombre
   hidden: LS.get('cl_hidden', []),  // "tipo:id" descartados / ya vistos
   key:    LS.get('cl_key', ''),
-  filter: 'all', cat: '', ranked: []
+  filter: 'all', cat: '', ranked: [], news: [], onlyNf: false,
+  prov: LS.get('cl_prov', {}), gw: {}, gmax: 1, topG: []
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -379,6 +398,7 @@ async function analyze(){
     const hidden = new Set(S.hidden);
     const gw = renderGenres(ag) || {};
     const gmax = Math.max(1, ...Object.values(gw));
+    S.gw = gw; S.gmax = gmax;
     const cand = new Map();
     for (const s of seeds){
       (S.recs[s.m.type + ':' + s.m.id] || []).forEach((x, i) => {
@@ -399,16 +419,20 @@ async function analyze(){
     S.ranked = [...cand.values()].sort((a, b) => b.score - a.score);
     // Nota de 1 a 10: mezcla puntuación relativa, afinidad de géneros y valoración en TMDB
     const maxS = S.ranked[0]?.score || 1;
-    const topG = Object.entries(gw).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => +id);
+    const topG = S.topG = Object.entries(gw).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => +id);
     for (const c of S.ranked){
       const q = c.votes > 50 ? c.vote / 10 : 0.6;
       const n = 0.5 * Math.sqrt(c.score / maxS) + 0.3 * Math.min(1, c.aff) + 0.2 * q;
       c.note = Math.max(1, Math.min(10, Math.round((1 + 9 * n) * 10) / 10));
       c.likes = c.genres.filter(g => topG.includes(g) && S.genres[g]).map(g => S.genres[g]).slice(0, 2);
     }
+    progress(1, 'Mirando novedades y qué está en Netflix…');
+    await loadNews(watched, hidden);
+    await checkNetflix();
     $('prog').style.display = 'none';
     const found = Object.values(S.match).filter(Boolean).length;
-    msg($('anMsg'), `Listo: ${found} títulos reconocidos y ${S.ranked.length} recomendaciones.`);
+    msg($('anMsg'), `Listo: ${found} títulos reconocidos y ${S.ranked.length} recomendaciones y ${S.news.length} novedades.`);
+    $('askCard').classList.remove('hidden');
     renderRecs();
   } catch(e){
     $('prog').style.display = 'none';
@@ -452,15 +476,101 @@ function renderListCats(){
   sel.innerHTML = '<option value="">Todas las categorías</option>' + Object.keys(CATS).map(c => `<option${c === cur ? ' selected' : ''}>${esc(c)}</option>`).join('');
 }
 
+/* ===== Novedades y disponibilidad en Netflix ===== */
+const NETFLIX = 8; // id de Netflix en TMDB
+const keyOf = r => r.type + ':' + r.id;
+function rate(x){ // nota para títulos que no vienen de tus recomendaciones
+  const aff = x.genres.length ? x.genres.reduce((a, g) => a + (S.gw[g] || 0) / S.gmax, 0) / x.genres.length : 0;
+  const q = x.votes > 20 ? x.vote / 10 : 0.55;
+  x.aff = aff; x.why = x.why || [];
+  x.note = Math.max(1, Math.min(10, Math.round((1 + 8.5 * (0.6 * Math.min(1, aff) + 0.4 * q)) * 10) / 10));
+  x.likes = x.genres.filter(g => S.topG.includes(g) && S.genres[g]).map(g => S.genres[g]).slice(0, 2);
+  return x;
+}
+async function loadNews(watched, hidden){
+  let cache = LS.get('cl_new', null);
+  if (!cache || Date.now() - cache.t > 12 * 3600e3){
+    const today = new Date().toISOString().slice(0, 10);
+    const since = new Date(Date.now() - 150 * 864e5).toISOString().slice(0, 10);
+    const base = { with_watch_providers: NETFLIX, watch_region: 'ES', with_watch_monetization_types: 'flatrate' };
+    const calls = [];
+    for (const page of [1, 2, 3]){
+      calls.push(tmdb('/discover/movie', { ...base, page, sort_by: 'popularity.desc', 'primary_release_date.gte': since, 'primary_release_date.lte': today }).then(r => r.results.map(x => slim(x, 'movie'))));
+      calls.push(tmdb('/discover/tv', { ...base, page, sort_by: 'popularity.desc', 'first_air_date.gte': since, 'first_air_date.lte': today }).then(r => r.results.map(x => slim(x, 'tv'))));
+    }
+    const res = (await Promise.allSettled(calls)).flatMap(r => r.status === 'fulfilled' ? r.value : []);
+    cache = { t: Date.now(), items: res };
+    LS.set('cl_new', cache);
+  }
+  const inRanked = new Map(S.ranked.map(r => [keyOf(r), r]));
+  const seen = new Set();
+  S.news = cache.items.filter(x => { const k = keyOf(x); if (seen.has(k) || watched.has(k) || hidden.has(k)) return false; seen.add(k); return true; })
+    .map(x => { S.prov[keyOf(x)] = true; return inRanked.get(keyOf(x)) || rate({ ...x }); })
+    .sort((a, b) => b.note - a.note);
+}
+async function checkNetflix(){
+  const todo = S.ranked.slice(0, 60).filter(r => !(keyOf(r) in S.prov));
+  await pool(todo, 4, async r => {
+    const d = await tmdb(`/${r.type}/${r.id}/watch/providers`);
+    S.prov[keyOf(r)] = !!(d.results?.ES?.flatrate || []).some(p => p.provider_id === NETFLIX);
+  }, () => {});
+  LS.set('cl_prov', S.prov);
+}
+
+/* ===== Mini asistente (reglas locales, sin IA externa) ===== */
+const norm = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const ASK_CATS = [
+  [/anime/, 'Anime'], [/animacion|dibujos/, 'Animación'], [/polici|crimen|detective|mafia|asesin/, 'Policíacas'],
+  [/accion|aventura/, 'Acción y aventura'], [/comedia|reir|risa|gracios/, 'Comedia'], [/drama/, 'Drama'],
+  [/terror|miedo|horror|susto/, 'Terror'], [/suspense|misterio|thriller|intriga/, 'Suspense y misterio'],
+  [/ciencia ficcion|sci.?fi|fantasia|espacio|futur/, 'Ciencia ficción y fantasía'], [/romance|romantic|amor/, 'Romance'],
+  [/guerra|belic/, 'Bélicas'], [/documental/, 'Documentales'], [/familia|ninos|infantil/, 'Familia e infantil'], [/reality/, 'Reality']
+];
+function ask(text){
+  const q = norm(text);
+  const all = new Map();
+  [...S.ranked, ...S.news].forEach(r => all.set(keyOf(r), r));
+  let list = [...all.values()], said = [];
+  // "parecido a X" / "como X"
+  const sim = q.match(/(?:parecid[oa]s? a|como|tipo|estilo) (.+)/);
+  if (sim){
+    const name = sim[1].replace(/[?.!¿¡]/g, '').trim();
+    const e = aggregate().find(e => S.match[e.key] && norm(e.name).includes(name));
+    if (e){
+      const m = S.match[e.key], ids = new Set((S.recs[keyOf(m)] || []).map(keyOf));
+      if (ids.size){ list = list.filter(r => ids.has(keyOf(r))); said.push(`parecido a ${e.name}`); }
+    } else said.push(`no encontré “${name}” en tu historial, así que tiro de tus gustos generales`);
+  }
+  let type = null;
+  if (/\b(peli|pelicula|film)/.test(q)) type = 'movie';
+  if (/\bserie/.test(q)) type = 'tv';
+  if (type){ list = list.filter(r => r.type === type); said.push(type === 'tv' ? 'series' : 'películas'); }
+  const cat = ASK_CATS.find(([re]) => re.test(q));
+  if (cat){ list = list.filter(r => inCat(r, cat[1])); said.push(cat[1].toLowerCase()); }
+  if (/nuev|estreno|reciente|novedad|ultim/.test(q)){
+    const y = new Date().getFullYear(), news = new Set(S.news.map(keyOf));
+    list = list.filter(r => news.has(keyOf(r)) || +r.year >= y - 1); said.push('recientes');
+  }
+  if (/netflix/.test(q)){ list = list.filter(r => S.prov[keyOf(r)]); said.push('en Netflix'); }
+  const byVote = /valorad|buen|mejor|top|nota/.test(q);
+  list.sort((a, b) => byVote ? (b.vote * Math.min(1, b.votes / 300)) - (a.vote * Math.min(1, a.votes / 300)) : b.note - a.note);
+  const top = list.slice(0, 3);
+  const what = said.length ? said.join(', ') : 'lo que más encaja contigo';
+  $('askOut').innerHTML = top.length
+    ? `<p style="margin:16px 0 10px">Buscando <b>${esc(what)}</b>${byVote ? ' (por mejor valoración)' : ''}, te recomiendo esto:</p><div class="recs">${top.map(card).join('')}</div>`
+    : `<p style="margin-top:16px" class="mut">No encontré nada con <b>${esc(what)}</b>. Prueba algo más general.</p>`;
+}
+
 /* ===== Recomendaciones ===== */
-function filtered(){ return S.ranked.filter(r => (S.filter === 'all' || r.type === S.filter) && inCat(r, S.cat)); }
+const passes = r => (S.filter === 'all' || r.type === S.filter) && inCat(r, S.cat) && (!S.onlyNf || S.prov[keyOf(r)]);
+function filtered(){ return S.ranked.filter(passes); }
 function noteColor(n){ return n >= 8 ? '#4ade80' : n >= 6.5 ? 'var(--acc)' : n >= 5 ? '#fb923c' : 'var(--bad)'; }
 function reason(r){
   const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0];
   const parts = [];
   if (r.likes?.length) parts.push(`te gusta${r.likes.length > 1 ? 'n' : ''} ${list(r.likes.map(g => g.toLowerCase()))}`);
   if (r.why?.length) parts.push(`viste ${list(r.why)}`);
-  return parts.length ? 'Te podría interesar porque ' + parts.join(' y ') + '.' : 'Te podría interesar por lo que sueles ver.';
+  return parts.length ? 'Te podría interesar porque ' + parts.join(' y ') + '.' : (S.news.includes(r) ? 'Es un estreno reciente en Netflix.' : 'Te podría interesar por lo que sueles ver.');
 }
 function badge(r, big){
   if (r.note == null) return '';
@@ -471,7 +581,7 @@ function card(r){
     <div style="position:relative">${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="">` : '<div class="noimg"></div>'}<div style="position:absolute;top:8px;right:8px">${badge(r)}</div></div>
     <div class="info">
       <a class="tt" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(r.title)}</a>
-      <div><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span> <span class="tag">${r.year || '—'}</span> <span class="tag">★ ${r.vote.toFixed(1)}</span></div>
+      <div><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span> <span class="tag">${r.year || '—'}</span> <span class="tag">★ ${r.vote.toFixed(1)}</span>${S.prov[keyOf(r)] ? ' <span class="tag" style="color:var(--acc2)">📺 En Netflix</span>' : ''}</div>
       <div class="why">💡 ${esc(reason(r))}</div>
       <div class="acts"><button data-h="${r.type}:${r.id}">✔ Ya la vi</button><button data-h="${r.type}:${r.id}">✖ Paso</button></div>
     </div></div>`;
@@ -480,7 +590,9 @@ function renderRecs(){
   $('recCard').classList.toggle('hidden', !S.ranked.length);
   renderCats();
   const list = filtered();
-  $('recs').innerHTML = list.length ? list.slice(0, 30).map(card).join('') : '<p class="mut">No hay recomendaciones en esta categoría.</p>';
+  $('recs').innerHTML = list.length ? list.slice(0, 30).map(card).join('') : '<p class="mut">No hay recomendaciones con estos filtros.</p>';
+  const nw = S.news.filter(passes);
+  $('news').innerHTML = nw.length ? nw.slice(0, 20).map(card).join('') : '<p class="mut">No hay novedades con estos filtros.</p>';
 }
 function pickOne(){
   const list = filtered().slice(0, 25);
@@ -521,12 +633,18 @@ document.querySelectorAll('.flt').forEach(b => b.onclick = () => {
   document.querySelectorAll('.flt').forEach(x => x.classList.toggle('on', x === b));
   renderRecs();
 });
-$('recs').onclick = e => {
+document.addEventListener('click', e => {
   const k = e.target.dataset?.h; if (!k) return;
   S.hidden.push(k); LS.set('cl_hidden', S.hidden);
-  S.ranked = S.ranked.filter(r => r.type + ':' + r.id !== k);
+  S.ranked = S.ranked.filter(r => keyOf(r) !== k);
+  S.news = S.news.filter(r => keyOf(r) !== k);
+  e.target.closest('.rec')?.remove();
   renderRecs();
-};
+});
+$('nfBtn').onclick = () => { S.onlyNf = !S.onlyNf; $('nfBtn').classList.toggle('on', S.onlyNf); $('pick').classList.remove('show'); renderRecs(); };
+$('askBtn').onclick = () => { const t = $('askIn').value.trim(); if (t) ask(t); };
+$('askIn').onkeydown = e => { if (e.key === 'Enter') $('askBtn').click(); };
+$('askEx').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('askIn').value = b.textContent; ask(b.textContent); };
 $('exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify({ views: S.views, hidden: S.hidden }, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'cinelog-copia.json'; a.click();
@@ -545,8 +663,9 @@ $('importJson').onchange = async e => {
 };
 $('clearBtn').onclick = () => {
   if (!confirm('¿Borrar todo tu historial guardado en este navegador?')) return;
-  ['cl_views','cl_match2','cl_recs2','cl_hidden','cl_match','cl_recs'].forEach(k => localStorage.removeItem(k));
-  Object.assign(S, { views: [], match: {}, recs: {}, hidden: [], ranked: [] });
+  ['cl_views','cl_match2','cl_recs2','cl_hidden','cl_match','cl_recs','cl_prov','cl_new'].forEach(k => localStorage.removeItem(k));
+  Object.assign(S, { views: [], match: {}, recs: {}, hidden: [], ranked: [], news: [], prov: {} });
+  $('askCard').classList.add('hidden');
   renderStats(); renderRecs(); msg($('importMsg'), 'Datos borrados.');
 };
 
