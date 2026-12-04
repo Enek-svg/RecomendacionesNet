@@ -50,6 +50,9 @@
   .why{font-size:.75rem;color:var(--mut)}
   .rec .acts{display:flex;gap:6px;margin-top:auto;padding-top:6px}
   .rec .acts button{flex:1;padding:5px;font-size:.75rem}
+  .cats{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .cats button{padding:5px 11px;font-size:.8rem;border-radius:20px}
+  select{background:var(--panel2);border:1px solid #2c313c;color:var(--txt);border-radius:10px;padding:9px 12px;font:inherit}
   .pick{display:none;grid-template-columns:200px 1fr;gap:20px;background:linear-gradient(135deg,#2a2210,#181b22);border:1px solid var(--acc);border-radius:var(--r);padding:18px;margin-bottom:16px}
   .pick.show{display:grid}
   .pick img{width:100%;border-radius:10px}
@@ -125,6 +128,7 @@
         <button class="pri" id="pickBtn">🎲 Dime una</button>
       </div>
     </div>
+    <div class="cats" id="cats"></div>
     <div class="pick" id="pick"></div>
     <div class="recs" id="recs"></div>
   </section>
@@ -133,7 +137,7 @@
   <section class="card hidden" id="listCard">
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
       <h2 style="margin:0">📜 Todo lo que has visto</h2>
-      <input type="text" id="search" placeholder="Buscar..." style="max-width:260px">
+      <div class="row"><select id="listCat"></select><input type="text" id="search" placeholder="Buscar..." style="max-width:260px;min-width:160px"></div>
     </div>
     <table><thead><tr><th>Título</th><th>Tipo</th><th>Vistas</th><th>Última vez</th></tr></thead><tbody id="list"></tbody></table>
     <p class="small mut" id="listMore"></p>
@@ -149,12 +153,12 @@ const LS = {
 };
 const S = {
   views:  LS.get('cl_views', []),   // [{t,d}]
-  match:  LS.get('cl_match', {}),   // "tipo|nombre" -> datos TMDB o null
-  recs:   LS.get('cl_recs', {}),    // "tipo:id" -> recomendaciones de ese título
+  match:  LS.get('cl_match2', {}),   // "tipo|nombre" -> datos TMDB o null
+  recs:   LS.get('cl_recs2', {}),    // "tipo:id" -> recomendaciones de ese título
   genres: LS.get('cl_genres', {}),  // id -> nombre
   hidden: LS.get('cl_hidden', []),  // "tipo:id" descartados / ya vistos
   key:    LS.get('cl_key', ''),
-  filter: 'all', ranked: []
+  filter: 'all', cat: '', ranked: []
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -287,10 +291,12 @@ function renderGenres(ag){
 
 function renderList(ag){
   const q = $('search').value.trim().toLowerCase();
-  const items = (ag || aggregate()).filter(e => !q || e.name.toLowerCase().includes(q)).sort((a, b) => b.last.localeCompare(a.last));
+  const cat = $('listCat').value;
+  const items = (ag || aggregate()).filter(e => (!q || e.name.toLowerCase().includes(q)) && (!cat || inCat(S.match[e.key], cat))).sort((a, b) => b.last.localeCompare(a.last));
   $('list').innerHTML = items.slice(0, 200).map(e =>
     `<tr><td>${esc(e.name)}</td><td>${e.type === 'tv' ? '📺 Serie' : '🎬 Película'}</td><td>${e.count}</td><td>${e.last ? e.last.split('-').reverse().join('/') : '—'}</td></tr>`).join('');
   $('listMore').textContent = items.length > 200 ? `Mostrando 200 de ${items.length}. Usa el buscador.` : `${items.length} títulos`;
+  if (cat && !Object.keys(S.match).length) $('listMore').textContent = 'Pulsa “Analizar y recomendar” para poder filtrar por categoría.';
 }
 
 /* ===== TMDB ===== */
@@ -310,7 +316,7 @@ const slim = (x, type) => ({
   id: x.id, type: type || x.media_type, title: x.title || x.name,
   year: (x.release_date || x.first_air_date || '').slice(0, 4), poster: x.poster_path,
   vote: x.vote_average || 0, votes: x.vote_count || 0, genres: x.genre_ids || [],
-  overview: (x.overview || '').slice(0, 260)
+  overview: (x.overview || '').slice(0, 260), lang: x.original_language || ''
 });
 async function pool(items, n, fn, onProg){
   let i = 0, done = 0;
@@ -351,7 +357,7 @@ async function analyze(){
       }
       S.match[e.key] = hit;
     }, (d, t) => progress(d / t * 0.5, `Buscando tus títulos en TMDB… ${d}/${t}`));
-    LS.set('cl_match', S.match);
+    LS.set('cl_match2', S.match);
 
     // 2) Semillas: lo que más y más recientemente has visto
     const now = Date.now();
@@ -366,7 +372,7 @@ async function analyze(){
       const r = await tmdb(`/${s.m.type}/${s.m.id}/recommendations`);
       S.recs[s.m.type + ':' + s.m.id] = (r.results || []).slice(0, 20).map(x => slim(x, s.m.type));
     }, (d, t) => progress(0.5 + d / t * 0.5, `Buscando recomendaciones… ${d}/${t}`));
-    LS.set('cl_recs', S.recs);
+    LS.set('cl_recs2', S.recs);
 
     // 3) Puntuar candidatos
     const watched = new Set(Object.values(S.match).filter(Boolean).map(m => m.type + ':' + m.id));
@@ -400,8 +406,44 @@ async function analyze(){
   } finally { $('analyzeBtn').disabled = false; }
 }
 
+/* ===== Categorías ===== */
+// Agrupa los géneros de películas y series de TMDB en categorías sencillas
+const CATS = {
+  'Anime': r => r.lang === 'ja' && r.genres.includes(16),
+  'Animación': [16],
+  'Policíacas': [80],
+  'Acción y aventura': [28, 12, 10759],
+  'Comedia': [35],
+  'Drama': [18],
+  'Terror': [27],
+  'Suspense y misterio': [53, 9648],
+  'Ciencia ficción y fantasía': [878, 14, 10765],
+  'Romance': [10749],
+  'Bélicas': [10752, 10768],
+  'Documentales': [99],
+  'Familia e infantil': [10751, 10762],
+  'Reality': [10764]
+};
+function inCat(r, cat){
+  if (!cat) return true;
+  if (!r) return false;
+  const c = CATS[cat];
+  return typeof c === 'function' ? c(r) : (r.genres || []).some(g => c.includes(g));
+}
+function renderCats(){
+  const base = S.ranked.filter(r => S.filter === 'all' || r.type === S.filter);
+  const list = Object.keys(CATS).map(c => [c, base.filter(r => inCat(r, c)).length]).filter(([, n]) => n);
+  if (S.cat && !list.some(([c]) => c === S.cat)) S.cat = '';
+  $('cats').innerHTML = `<button data-c="" class="${S.cat ? '' : 'on'}">Todas</button>` +
+    list.map(([c, n]) => `<button data-c="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span class="mut">${n}</span></button>`).join('');
+}
+function renderListCats(){
+  const sel = $('listCat'), cur = sel.value;
+  sel.innerHTML = '<option value="">Todas las categorías</option>' + Object.keys(CATS).map(c => `<option${c === cur ? ' selected' : ''}>${esc(c)}</option>`).join('');
+}
+
 /* ===== Recomendaciones ===== */
-function filtered(){ return S.ranked.filter(r => S.filter === 'all' || r.type === S.filter); }
+function filtered(){ return S.ranked.filter(r => (S.filter === 'all' || r.type === S.filter) && inCat(r, S.cat)); }
 function card(r){
   return `<div class="rec">
     ${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="">` : '<div class="noimg"></div>'}
@@ -414,7 +456,9 @@ function card(r){
 }
 function renderRecs(){
   $('recCard').classList.toggle('hidden', !S.ranked.length);
-  $('recs').innerHTML = filtered().slice(0, 30).map(card).join('');
+  renderCats();
+  const list = filtered();
+  $('recs').innerHTML = list.length ? list.slice(0, 30).map(card).join('') : '<p class="mut">No hay recomendaciones en esta categoría.</p>';
 }
 function pickOne(){
   const list = filtered().slice(0, 25);
@@ -448,6 +492,8 @@ $('saveKey').onclick = () => { S.key = $('key').value.trim(); LS.set('cl_key', S
 $('analyzeBtn').onclick = () => { if ($('key').value.trim() !== S.key){ S.key = $('key').value.trim(); LS.set('cl_key', S.key); } analyze(); };
 $('pickBtn').onclick = pickOne;
 $('search').oninput = () => renderList();
+$('listCat').onchange = () => renderList();
+$('cats').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.cat = b.dataset.c; $('pick').classList.remove('show'); renderRecs(); };
 document.querySelectorAll('.flt').forEach(b => b.onclick = () => {
   S.filter = b.dataset.f;
   document.querySelectorAll('.flt').forEach(x => x.classList.toggle('on', x === b));
@@ -477,12 +523,13 @@ $('importJson').onchange = async e => {
 };
 $('clearBtn').onclick = () => {
   if (!confirm('¿Borrar todo tu historial guardado en este navegador?')) return;
-  ['cl_views','cl_match','cl_recs','cl_hidden'].forEach(k => localStorage.removeItem(k));
+  ['cl_views','cl_match2','cl_recs2','cl_hidden','cl_match','cl_recs'].forEach(k => localStorage.removeItem(k));
   Object.assign(S, { views: [], match: {}, recs: {}, hidden: [], ranked: [] });
   renderStats(); renderRecs(); msg($('importMsg'), 'Datos borrados.');
 };
 
 $('key').value = S.key;
+renderListCats();
 renderStats();
 </script>
 </body>
