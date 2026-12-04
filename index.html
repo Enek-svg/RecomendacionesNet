@@ -394,8 +394,18 @@ async function analyze(){
       const aff = c.genres.length ? c.genres.reduce((a, g) => a + (gw[g] || 0) / gmax, 0) / c.genres.length : 0;
       const q = c.votes > 50 ? c.vote / 10 : 0.5;
       c.score *= (1 + aff) * (0.5 + q);
+      c.aff = aff;
     }
     S.ranked = [...cand.values()].sort((a, b) => b.score - a.score);
+    // Nota de 1 a 10: mezcla puntuación relativa, afinidad de géneros y valoración en TMDB
+    const maxS = S.ranked[0]?.score || 1;
+    const topG = Object.entries(gw).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => +id);
+    for (const c of S.ranked){
+      const q = c.votes > 50 ? c.vote / 10 : 0.6;
+      const n = 0.5 * Math.sqrt(c.score / maxS) + 0.3 * Math.min(1, c.aff) + 0.2 * q;
+      c.note = Math.max(1, Math.min(10, Math.round((1 + 9 * n) * 10) / 10));
+      c.likes = c.genres.filter(g => topG.includes(g) && S.genres[g]).map(g => S.genres[g]).slice(0, 2);
+    }
     $('prog').style.display = 'none';
     const found = Object.values(S.match).filter(Boolean).length;
     msg($('anMsg'), `Listo: ${found} títulos reconocidos y ${S.ranked.length} recomendaciones.`);
@@ -444,13 +454,25 @@ function renderListCats(){
 
 /* ===== Recomendaciones ===== */
 function filtered(){ return S.ranked.filter(r => (S.filter === 'all' || r.type === S.filter) && inCat(r, S.cat)); }
+function noteColor(n){ return n >= 8 ? '#4ade80' : n >= 6.5 ? 'var(--acc)' : n >= 5 ? '#fb923c' : 'var(--bad)'; }
+function reason(r){
+  const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0];
+  const parts = [];
+  if (r.likes?.length) parts.push(`te gusta${r.likes.length > 1 ? 'n' : ''} ${list(r.likes.map(g => g.toLowerCase()))}`);
+  if (r.why?.length) parts.push(`viste ${list(r.why)}`);
+  return parts.length ? 'Te podría interesar porque ' + parts.join(' y ') + '.' : 'Te podría interesar por lo que sueles ver.';
+}
+function badge(r, big){
+  if (r.note == null) return '';
+  return `<span title="Nota de recomendación para ti" style="display:inline-block;font-weight:800;border-radius:8px;padding:${big ? '4px 10px' : '2px 7px'};font-size:${big ? '1.1rem' : '.8rem'};background:#0008;color:${noteColor(r.note)};border:1px solid ${noteColor(r.note)}">${r.note.toFixed(1)}/10</span>`;
+}
 function card(r){
   return `<div class="rec">
-    ${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="">` : '<div class="noimg"></div>'}
+    <div style="position:relative">${r.poster ? `<img loading="lazy" src="${IMG(r.poster)}" alt="">` : '<div class="noimg"></div>'}<div style="position:absolute;top:8px;right:8px">${badge(r)}</div></div>
     <div class="info">
       <a class="tt" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(r.title)}</a>
       <div><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span> <span class="tag">${r.year || '—'}</span> <span class="tag">★ ${r.vote.toFixed(1)}</span></div>
-      <div class="why">Porque viste: ${esc(r.why.join(', '))}</div>
+      <div class="why">💡 ${esc(reason(r))}</div>
       <div class="acts"><button data-h="${r.type}:${r.id}">✔ Ya la vi</button><button data-h="${r.type}:${r.id}">✖ Paso</button></div>
     </div></div>`;
 }
@@ -469,10 +491,10 @@ function pickOne(){
   for (const it of list){ x -= it.score; if (x <= 0){ r = it; break; } }
   const p = $('pick');
   p.innerHTML = `${r.poster ? `<img src="${IMG(r.poster)}" alt="">` : '<div></div>'}
-    <div><span class="small mut">Esta noche toca…</span><h2 style="margin:4px 0 8px;font-size:1.6rem">${esc(r.title)} <span class="mut">(${r.year || '—'})</span></h2>
+    <div><span class="small mut">Esta noche toca…</span> ${badge(r, true)}<h2 style="margin:4px 0 8px;font-size:1.6rem">${esc(r.title)} <span class="mut">(${r.year || '—'})</span></h2>
     <div class="row" style="gap:6px;margin-bottom:10px"><span class="tag">${r.type === 'tv' ? 'Serie' : 'Película'}</span><span class="tag">★ ${r.vote.toFixed(1)}</span>${r.genres.map(g => S.genres[g] ? `<span class="tag">${esc(S.genres[g])}</span>` : '').join('')}</div>
     <p>${esc(r.overview || 'Sin sinopsis en español.')}</p>
-    <p class="why">Porque viste: ${esc(r.why.join(', '))}</p>
+    <p class="why">💡 ${esc(reason(r))}</p>
     <div class="row"><button class="pri" id="again">🎲 Otra</button><a class="btn" href="https://www.themoviedb.org/${r.type}/${r.id}" target="_blank" rel="noopener">Ver ficha</a></div></div>`;
   p.classList.add('show');
   $('again').onclick = pickOne;
